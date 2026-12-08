@@ -491,6 +491,9 @@
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'biology-10-ch3-exam-v2';
         const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
 
+        // Google Apps Script endpoint for saving exam results and audio files
+        const GOOGLE_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzd4TOgyGdl-mB3tEx9nV6K5R1ejjh9UTPUHdwfxGXph-d9uu8PT4R7Zpxrte5nhuFlSw/exec';
+
         let db = null;
         let auth = null;
         let currentUser = null;
@@ -674,6 +677,7 @@
         let mediaStream = null;
         let mediaRecorder = null;
         let audioChunks = [];
+        let activeAudioReadPromise = Promise.resolve();
         let activeRecordingQuestionId = null;
 
         // ==========================================
@@ -1114,9 +1118,11 @@
                         }
 
                         const reader = new FileReader();
+                        activeAudioReadPromise = new Promise((resolveRead) => {
                         reader.onerror = () => {
                             showToast('خطا در ذخیره فایل صوتی.', 'error');
                             renderExamQuestions();
+                            resolveRead();
                         };
                         reader.onloadend = () => {
                             const base64Audio = reader.result;
@@ -1128,8 +1134,10 @@
                                 showToast('حجم فایل صوتی زیاد بود؛ کوتاه‌تر ضبط کنید (حدود ۳۰–۴۵ ثانیه).', 'warning');
                             }
                             renderExamQuestions();
+                            resolveRead();
                         };
                         reader.readAsDataURL(blob);
+                        });
                     } catch (err) {
                         console.error('onstop handler failed:', err);
                         showToast('خطا در پردازش صدای ضبط‌شده.', 'error');
@@ -1172,8 +1180,9 @@
                 }
 
                 if (mediaRecorder && mediaRecorder.state === 'recording') {
-                    const finish = () => {
+                    const finish = async () => {
                         activeRecordingQuestionId = null;
+                        try { await activeAudioReadPromise; } catch (_) {}
                         resolve();
                     };
                     mediaRecorder.addEventListener('stop', finish, { once: true });
@@ -1493,34 +1502,37 @@
             const total = state.questions.length;
             const score = total > 0 ? Math.round((correctCount / total) * 10 * 100) / 100 : 0;
 
-            if (currentUser) {
-                try {
-                    const payload = {
-                        studentName: state.studentName,
-                        ip: state.userIp,
-                        deviceId: state.deviceId,
-                        status: 'completed',
-                        score: score,
-                        correctCount: correctCount,
-                        totalQuestions: total,
-                        exitCount: state.exitCount,
-                        exitLogs: state.exitLogs,
-                        answers: state.answers,
-                        recordings: state.recordings,
-                        timestamp: Date.now(),
-                        dateStr: new Date().toLocaleString('fa-IR')
-                    };
+            const payload = {
+                studentName: state.studentName,
+                ip: state.userIp,
+                deviceId: state.deviceId,
+                status: 'completed',
+                score: score,
+                correctCount: correctCount,
+                totalQuestions: total,
+                exitCount: state.exitCount,
+                exitLogs: state.exitLogs,
+                answers: state.answers,
+                recordings: state.recordings,
+                timestamp: Date.now(),
+                dateStr: new Date().toLocaleString('fa-IR')
+            };
 
-                    if (state.currentResultDocId) {
-                        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'results', state.currentResultDocId), payload);
-                    } else {
-                        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'results'), payload);
-                    }
-                } catch (err) {
-                    console.error("Error saving final exam:", err);
-                    showToast('خطایی در ذخیره‌سازی رخ داد، لطفاً اتصال اینترنت را بررسی کنید.', 'error');
-                }
+            try {
+                // Apps Script accepts text/plain without a browser CORS preflight.
+                // The no-cors response is opaque, so the browser cannot inspect server errors.
+                await fetch(GOOGLE_APPS_SCRIPT_URL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify(payload)
+                });
+                showToast('درخواست ثبت آزمون ارسال شد. لطفاً صفحه را تا پایان ارسال نبندید.', 'success');
+            } catch (err) {
+                console.error('Google Drive save error:', err);
+                showToast('ارسال اطلاعات به گوگل‌درایو انجام نشد؛ اتصال اینترنت را بررسی کنید.', 'error');
             }
+
 
             document.getElementById('exam-environment').classList.add('hidden');
             document.getElementById('exam-result-card').classList.remove('hidden');
@@ -1544,7 +1556,7 @@
                 renderAdminResults();
                 showToast('خوش آمدید! وارد پنل مدیریت شدید.', 'success');
             } else {
-                showToast('رمز عبور اشتباه است! (رمز پیش‌فرض: 1234)', 'error');
+                showToast('رمز عبور اشتباه است!', 'error');
             }
         };
 
